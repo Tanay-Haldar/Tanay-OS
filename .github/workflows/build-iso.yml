@@ -5,6 +5,9 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-iso:
     runs-on: ubuntu-latest
@@ -29,3 +32,32 @@ jobs:
             tanay-os-amd64.iso
             tanay-os-amd64.iso.sha256
           retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Delete existing release/tag if already created to ensure clean rolling release
+          gh release delete v1.0.0 --yes 2>/dev/null || true
+          git tag -d v1.0.0 2>/dev/null || true
+          git push origin :refs/tags/v1.0.0 2>/dev/null || true
+
+          gh release create v1.0.0 tanay-os-amd64.iso tanay-os-amd64.iso.sha256 \
+            --title "Tanay-OS v1.0.0 - Single-Purpose Brave Workstation" \
+            --notes "### 🚀 Tanay-OS v1.0.0 (Live USB ISO)
+
+          **Tanay-OS** is an ultra-focused, single-purpose Live USB operating system engineered to turn any PC into a dedicated, high-speed web workstation.
+
+          #### ⚡ Core Features:
+          - **🏎️ Runs 100% in RAM (\`toram\`)**: System is copied to memory on boot for instant response and zero disk latency.
+          - **🦁 Single-Application Powerhouse**: Virtually all system resources are dedicated to **Brave Browser** with hardware VAAPI acceleration and memory-saver capabilities.
+          - **❄️ Zero-Waste Process Freezing (\`tanay-freezer\`)**: Inactive or minimized windows are suspended with \`SIGSTOP\` (0.0% CPU usage) and resumed instantaneously on restore with \`SIGCONT\`.
+          - **💾 Flash-Wear Persistence (\`save2flash\`)**: Puppy Linux-inspired \`PUPMODE 13\` persistence preserves USB flash drive longevity.
+          - **🖥️ The Strict 3 Applications**: Brave Browser, File Manager (PCManFM), and System Settings. Nothing extra.
+          - **🔌 Universal Dual Boot**: Boots out-of-the-box on 64-bit UEFI and Legacy BIOS motherboards.
+
+          #### 📥 Flashing Instructions:
+          Flash directly to a USB pen drive using **Rufus**, **BalenaEtcher**, **Ventoy**, or \`dd\`:
+          \`\`\`bash
+          sudo dd if=tanay-os-amd64.iso of=/dev/sdX bs=4M status=progress conv=fsync
+          \`\`\`"
