@@ -1,0 +1,34 @@
+# X11 Core & Input/Video Drivers
+xserver-xorg-core
+xserver-xorg-video-all
+xserver-xorg-input-all
+xinit
+x11-xserver-utils
+x11-utils
+
+# Pruned XFCE Desktop Stack
+xfwm4
+xfce4-panel
+xfce4-settings
+xfconf
+xfce4-session
+
+# Lightweight File Manager & Desktop Shell (PCManFM is faster/lighter than Thunar)
+pcmanfm
+lxmenu-data
+adwaita-icon-theme
+
+# Lightweight Default Applications
+xfce4-terminal
+mousepad
+lxtask
+viewnior
+
+# Audio Support
+alsa-utils
+pulseaudio
+pavucontrol
+
+# Power & Network Management GUI
+network-manager-gnome
+xfce4-power-manager

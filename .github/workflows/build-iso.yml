@@ -1,0 +1,31 @@
+name: Build Tanay-OS ISO
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build Tanay-OS ISO
+        run: |
+          sudo ./build.sh
+
+      - name: Generate SHA256 Checksum
+        run: |
+          sha256sum tanay-os-amd64.iso > tanay-os-amd64.iso.sha256
+          cat tanay-os-amd64.iso.sha256
+
+      - name: Upload ISO Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tanay-OS-amd64-ISO
+          path: |
+            tanay-os-amd64.iso
+            tanay-os-amd64.iso.sha256
+          retention-days: 14

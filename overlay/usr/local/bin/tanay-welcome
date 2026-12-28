@@ -1,0 +1,32 @@
+#!/bin/bash
+# ==============================================================================
+# Tanay-OS: tanay-welcome
+# Introductory wizard and system status summary
+# ==============================================================================
+
+clear
+cat << "EOF"
+  _____                           ____   _____ 
+ |_   _|_ _ _ __   __ _ _   _    / __ \ / ____|
+   | |/ _` | '_ \ / _` | | | |  | |  | | (___  
+   | | (_| | | | | (_| | |_| |  | |  | |\___ \ 
+   |_|\__,_|_| |_|\__,_|\__, |   \____/ ____) |
+                         |___/         |_____/ 
+EOF
+
+echo "=========================================================="
+echo " Welcome to Tanay-OS: Ultra-Lightweight Live Linux!"
+echo "=========================================================="
+echo ""
+echo " * Architecture: Debian 12 Minbase + Custom OverlayFS"
+echo " * Desktop: Pruned XFCE (~250MB RAM idle)"
+echo " * Boot Mode: RAM Execution (Blazing fast USB operation)"
+echo ""
+echo "Key Shortcuts & Tools:"
+echo " - Save Session to USB:  run 'sudo save2flash' (or click desktop icon)"
+echo " - Wi-Fi Configuration:  nm-applet (system tray) or 'nmcli dev wifi'"
+echo " - File Manager:         PCManFM (super light & responsive)"
+echo " - Terminal:             xfce4-terminal"
+echo ""
+echo "Enjoy the speed of Tanay-OS!"
+echo "=========================================================="

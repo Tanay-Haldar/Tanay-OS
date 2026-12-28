@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Tanay-OS Welcome
+Comment=Introduction and quick tips for Tanay-OS
+Exec=xfce4-terminal --hold -e "/usr/local/bin/tanay-welcome"
+Icon=help-about
+Terminal=false
+Categories=Utility;

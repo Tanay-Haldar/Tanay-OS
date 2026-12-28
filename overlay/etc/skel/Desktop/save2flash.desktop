@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Save Session to USB
+Comment=Flush RAM overlay changes to persistent USB storage
+Exec=xfce4-terminal -e "sudo /usr/local/bin/save2flash"
+Icon=media-removable
+Terminal=false
+Categories=System;

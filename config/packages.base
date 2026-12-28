@@ -1,0 +1,30 @@
+# Core Linux kernel & live boot essentials
+linux-image-amd64
+live-boot
+initramfs-tools
+busybox-static
+kmod
+udev
+
+# Essential system utilities & networking
+systemd
+systemd-sysv
+dbus
+sudo
+network-manager
+wireless-tools
+wpasupplicant
+rfkill
+curl
+wget
+ca-certificates
+bzip2
+xz-utils
+zstd
+rsync
+pciutils
+usbutils
+kmod
+parted
+dosfstools
+e2fsprogs

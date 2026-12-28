@@ -1,0 +1,64 @@
+#!/bin/bash
+# ==============================================================================
+# Tanay-OS: save2flash
+# Puppy Linux-style flash memory wear-leveling persistence synchronizer.
+# Flushes modified RAM overlay state to the persistent USB storage.
+# ==============================================================================
+
+set -e
+
+echo "=== Tanay-OS: Checking Persistence Medium ==="
+
+# Check if running as root
+if [ "$EUID" -ne 0 ]; then
+    echo "Requesting administrative privileges..."
+    exec sudo "$0" "$@"
+fi
+
+# Locate persistence target or find USB partition labeled 'persistence'
+PERSIST_DEV=$(blkid -L persistence || blkid -L TANAY_SAVE || true)
+
+if [ -z "$PERSIST_DEV" ]; then
+    MSG="No persistent drive partition labeled 'persistence' or 'TANAY_SAVE' was detected.\nTo enable persistence on your USB drive, create a partition labeled 'persistence' formatted with ext4."
+    echo -e "$MSG"
+    if [ -n "$DISPLAY" ] && command -v xmessage >/dev/null 2>&1; then
+        xmessage -center "$MSG" &
+    fi
+    exit 1
+fi
+
+TARGET_MNT="/mnt/tanay_persistence"
+mkdir -p "$TARGET_MNT"
+
+if ! mountpoint -q "$TARGET_MNT"; then
+    mount "$PERSIST_DEV" "$TARGET_MNT"
+fi
+
+echo "Persistence storage mounted at $TARGET_MNT"
+
+# Detect overlayfs upper directory
+OVERLAY_RW=""
+for CANDIDATE in /run/live/overlay/rw /run/overlay/rw /live/cow; do
+    if [ -d "$CANDIDATE" ]; then
+        OVERLAY_RW="$CANDIDATE"
+        break
+    fi
+done
+
+if [ -n "$OVERLAY_RW" ]; then
+    echo "Synchronizing RAM overlay changes from $OVERLAY_RW..."
+    # Sync with rsync, preserving permissions, excluding transient runtime sockets
+    rsync -aAXv --delete \
+        --exclude="/run/*" \
+        --exclude="/tmp/*" \
+        --exclude="/var/tmp/*" \
+        --exclude="/var/log/*" \
+        "$OVERLAY_RW/" "$TARGET_MNT/"
+    sync
+    echo "=== Changes successfully synchronized to USB pen drive! ==="
+    if [ -n "$DISPLAY" ] && command -v notify-send >/dev/null 2>&1; then
+        notify-send -i drive-removable-media "Tanay-OS" "Session saved to USB pen drive!"
+    fi
+else
+    echo "Live overlay path not found in memory (are you running in a standard installation?)."
+fi

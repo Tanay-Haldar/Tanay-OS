@@ -1,0 +1,14 @@
+# Build directories
+work/
+chroot/
+iso/
+
+# Generated ISOs & Images
+*.iso
+*.iso.sha256
+*.sfs
+*.img
+
+# Logs and temporary files
+*.log
+/tmp/
