@@ -1,0 +1,14 @@
+# ==============================================================================
+# Tanay-OS: ZRAM Configuration (zram-tools)
+# Optimized for maximum memory compression using the zstd algorithm.
+# Provides ~3:1 to 4:1 compression ratio, expanding usable RAM for Brave.
+# ==============================================================================
+
+# Compression algorithm selection: zstd provides maximum compression ratio
+ALGO=zstd
+
+# Amount of RAM allocated for zram swap as a percentage of total available memory
+PERCENT=100
+
+# Swap priority (higher than any secondary disk swap)
+PRIORITY=100

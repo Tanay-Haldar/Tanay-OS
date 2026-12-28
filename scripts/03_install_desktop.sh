@@ -44,7 +44,7 @@ apt-get update -y
 apt-get install -y --no-install-recommends \$(grep -v '^\s*#' /tmp/packages.xfce | tr '\n' ' ')
 
 # Enable zram compressed swap
-systemctl enable zram-tools || true
+systemctl enable zram-tools zramswap || true
 
 # Disable / mask unnecessary background services
 systemctl mask bluetooth.service cups.service avahi-daemon.service 2>/dev/null || true

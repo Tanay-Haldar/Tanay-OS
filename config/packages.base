@@ -24,7 +24,6 @@ zstd
 rsync
 pciutils
 usbutils
-kmod
 parted
 dosfstools
 e2fsprogs

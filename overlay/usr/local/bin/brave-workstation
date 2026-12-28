@@ -1,0 +1,64 @@
+#!/bin/bash
+# ==============================================================================
+# Tanay-OS: brave-workstation
+# Optimized Brave Browser Workstation Launcher
+# Configured for single-app performance, VAAPI hardware acceleration,
+# Chromium memory saver, aggressive tab discarding, and telemetry suppression.
+# ==============================================================================
+
+set -e
+
+# Locate Brave Browser executable
+BRAVE_BIN=""
+for candidate in brave-browser brave brave-browser-stable; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        BRAVE_BIN="$candidate"
+        break
+    fi
+done
+
+if [ -z "$BRAVE_BIN" ]; then
+    echo "Error: Brave Browser binary not found in PATH." >&2
+    exit 1
+fi
+
+# Assembled performance, acceleration, memory, and privacy flags
+BRAVE_FLAGS=(
+    # --- Single-App Workstation Experience ---
+    "--start-maximized"
+    "--no-default-browser-check"
+    "--no-first-run"
+    "--disable-default-apps"
+
+    # --- VAAPI Hardware Acceleration ---
+    "--enable-gpu-rasterization"
+    "--enable-zero-copy"
+    "--ignore-gpu-blocklist"
+
+    # --- Chromium Memory Saver & Aggressive Tab Discarding ---
+    "--enable-aggressive-tab-discard"
+    "--automatic-tab-discarding"
+    "--memory-pressure-off"
+
+    # --- Disable Telemetry & Background Networking ---
+    "--disable-background-networking"
+    "--disable-breakpad"
+    "--disable-component-update"
+    "--disable-domain-reliability"
+    "--disable-sync"
+    "--no-pings"
+    "--disable-client-side-phishing-detection"
+    "--metrics-recording-only"
+
+    # --- Feature Flags (Combined to prevent flag clobbering) ---
+    "--enable-features=VaapiVideoDecoder,VaapiVideoDecodeLinuxGL,VaapiVideoEncoder,CanvasOopRasterization,RawDraw,HighEfficiencyModeAvailable,AutomaticTabDiscarding"
+    "--disable-features=Translate,InterestFeedContentSuggestions"
+)
+
+# Apply prioritized CPU scheduling if permitted
+LAUNCH_PREFIX=()
+if [ "$(nice -n -5 nice 2>/dev/null)" -lt "$(nice 2>/dev/null || echo 0)" ] 2>/dev/null; then
+    LAUNCH_PREFIX=(nice -n -5)
+fi
+
+exec "${LAUNCH_PREFIX[@]}" "$BRAVE_BIN" "${BRAVE_FLAGS[@]}" "$@"

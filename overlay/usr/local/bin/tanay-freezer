@@ -7,54 +7,383 @@
 
 set -u
 
-# Whitelist: System and desktop infrastructure that must NEVER be frozen
-IMMUNE_PROCESSES="xfwm4 xfce4-panel xfconfd dbus-daemon pulseaudio pipewire Xorg xinit tanay-freezer systemd sh bash"
+# Load configuration file if present
+[ -f /etc/default/tanay-freezer ] && . /etc/default/tanay-freezer
 
-# Associative array to track frozen PIDs
+# Configuration & Defaults
+# TANAY_FREEZE_AUDIO:
+#   0 = Smart audio detection (default): Do NOT freeze processes actively playing audio.
+#   1 = Strict mode: Freeze all minimized processes regardless of audio playback.
+TANAY_FREEZE_AUDIO="${TANAY_FREEZE_AUDIO:-0}"
+case "${TANAY_FREEZE_AUDIO,,}" in
+    1|true|yes|strict)
+        TANAY_FREEZE_AUDIO=1
+        ;;
+    *)
+        TANAY_FREEZE_AUDIO=0
+        ;;
+esac
+
+# TANAY_FREEZE_DEBOUNCE_SECS:
+#   Grace period in seconds after minimizing before SIGSTOP is delivered (default: 1).
+#   Prevents rapid signal thrashing during quick minimize/restore cycles.
+TANAY_FREEZE_DEBOUNCE_SECS="${TANAY_FREEZE_DEBOUNCE_SECS:-1}"
+
+# Poll interval in seconds between X11 client scans (default: 0.5s)
+TANAY_FREEZE_INTERVAL="${TANAY_FREEZE_INTERVAL:-0.5}"
+
+# Verbose logging (1 = enabled, 0 = silent)
+TANAY_FREEZE_VERBOSE="${TANAY_FREEZE_VERBOSE:-1}"
+
+# Whitelist: System and desktop infrastructure that must NEVER be frozen
+IMMUNE_PROCESSES="xfwm4 xfce4-panel xfconfd xfce4-session xfsettingsd xsettingsd dbus-daemon pulseaudio pipewire pipewire-pulse wireplumber Xorg xinit tanay-freezer systemd sh bash dash zsh polkitd save2flash rsync"
+
+# Tracking state
+# FROZEN_PIDS["$ROOT_PID"] -> list of PIDs (root + children) frozen for this window root PID
 declare -A FROZEN_PIDS
 
-echo "==> [tanay-freezer] Window state suspension daemon started."
+# HIDDEN_SINCE["$ROOT_PID"] -> timestamp (ms) when root PID was first observed fully hidden
+declare -A HIDDEN_SINCE
 
+# AUDIO_DEFERRED["$ROOT_PID"] -> flag indicating freeze was deferred due to active audio
+declare -A AUDIO_DEFERRED
+
+# Logging helper
+log_msg() {
+    if [ "$TANAY_FREEZE_VERBOSE" -ne 0 ]; then
+        echo "==> [tanay-freezer] $*"
+    fi
+}
+
+# Millisecond timestamp helper using pure bash if available, else date fallback
+get_now_ms() {
+    if [ -n "${EPOCHREALTIME:-}" ]; then
+        local sec="${EPOCHREALTIME%.*}"
+        local usec="${EPOCHREALTIME#*.}"
+        local ms="${usec:0:3}"
+        echo "${sec}${ms}"
+    else
+        echo "$(( $(date +%s) * 1000 ))"
+    fi
+}
+
+# Parse seconds (including decimals like 0.5 or 1.5) to integer milliseconds
+parse_to_ms() {
+    local val="$1"
+    if [[ "$val" == *"."* ]]; then
+        local sec="${val%.*}"
+        local frac="${val#*.}"
+        frac="${frac:0:3}"
+        while [ ${#frac} -lt 3 ]; do
+            frac="${frac}0"
+        done
+        sec="${sec:-0}"
+        echo "$(( sec * 1000 + 10#$frac ))"
+    else
+        echo "$(( val * 1000 ))"
+    fi
+}
+
+DEBOUNCE_MS=$(parse_to_ms "$TANAY_FREEZE_DEBOUNCE_SECS")
+
+# Check if process is on immunity whitelist
 is_immune() {
-    local pname="$1"
+    local pid="$1"
+    local pname="${2:-}"
+
+    [ -z "$pid" ] && return 0
+    if [ "$pid" -le 1 ] 2>/dev/null || [ "$pid" -eq $$ ] || [ "$pid" -eq "$PPID" ]; then
+        return 0
+    fi
+
+    if [ -z "$pname" ] && [ -f "/proc/$pid/comm" ]; then
+        pname=$(cat "/proc/$pid/comm" 2>/dev/null || true)
+    fi
+
+    local base="${pname##*/}"
     for immune in $IMMUNE_PROCESSES; do
-        if [[ "$pname" == *"$immune"* ]]; then
+        if [ "$base" = "$immune" ]; then
             return 0
+        fi
+        if [[ "$immune" == *"-"* ]] || [[ "$immune" == "systemd" ]]; then
+            if [[ "$base" == "$immune"* ]]; then
+                return 0
+            fi
         fi
     done
     return 1
 }
 
-while true; do
+# Check if a process is in zombie state
+is_zombie() {
+    local pid="$1"
+    local state
+    state=$(awk '/^State:/ {print $2}' "/proc/$pid/status" 2>/dev/null || true)
+    [ "$state" = "Z" ]
+}
+
+# Recursively discover all descendant processes and process group members
+get_process_tree() {
+    local root_pid="$1"
+    [ -d "/proc/$root_pid" ] || return 0
+
+    local -a queue=("$root_pid")
+    local -A seen=()
+    seen["$root_pid"]=1
+    local idx=0
+
+    # If root_pid is its own process group leader, include processes in the PGID
+    local pgid
+    pgid=$(ps -o pgid= -p "$root_pid" 2>/dev/null | tr -d ' ' || true)
+    if [ -n "$pgid" ] && [ "$pgid" -gt 1 ] 2>/dev/null && [ "$pgid" -eq "$root_pid" ]; then
+        local pids_in_pg
+        pids_in_pg=$(pgrep -g "$pgid" 2>/dev/null || true)
+        for p in $pids_in_pg; do
+            if [ -n "$p" ] && [ -z "${seen[$p]:-}" ] && [ -d "/proc/$p" ]; then
+                seen["$p"]=1
+                queue+=("$p")
+            fi
+        done
+    fi
+
+    while [ "$idx" -lt "${#queue[@]}" ]; do
+        local p="${queue[$idx]}"
+        idx=$((idx + 1))
+
+        # Check /proc/$p/task/*/children
+        local children=""
+        for task_children in /proc/"$p"/task/*/children; do
+            if [ -f "$task_children" ]; then
+                children="$children $(cat "$task_children" 2>/dev/null || true)"
+            fi
+        done
+
+        # Fallback to pgrep -P if available and children was empty
+        if [ -z "${children// /}" ] && command -v pgrep >/dev/null 2>&1; then
+            children=$(pgrep -P "$p" 2>/dev/null || true)
+        fi
+
+        for c in $children; do
+            if [ -n "$c" ] && [ -z "${seen[$c]:-}" ] && [ -d "/proc/$c" ]; then
+                seen["$c"]=1
+                queue+=("$c")
+            fi
+        done
+    done
+
+    echo "${queue[@]}"
+}
+
+# Query PulseAudio and PipeWire for PIDs with active audio playback
+get_active_audio_pids() {
+    local -a active_pids=()
+
+    # 1. PulseAudio / PipeWire Pulse: parse pactl list sink-inputs
+    if command -v pactl >/dev/null 2>&1; then
+        local in_sink_input=0
+        local corked=0
+        local current_pid=""
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [[ "$line" =~ ^Sink[[:space:]]+Input[[:space:]]+#[0-9]+ ]]; then
+                if [ "$in_sink_input" -eq 1 ] && [ "$corked" -eq 0 ] && [ -n "$current_pid" ]; then
+                    active_pids+=("$current_pid")
+                fi
+                in_sink_input=1
+                corked=0
+                current_pid=""
+            elif [ "$in_sink_input" -eq 1 ]; then
+                if [[ "$line" =~ ^[[:space:]]*[Cc]orked:[[:space:]]*yes ]]; then
+                    corked=1
+                elif [[ "$line" =~ application\.process\.id[[:space:]]*=[[:space:]]*\"?([0-9]+)\"? ]]; then
+                    current_pid="${BASH_REMATCH[1]}"
+                fi
+            fi
+        done < <(pactl list sink-inputs 2>/dev/null || true)
+        if [ "$in_sink_input" -eq 1 ] && [ "$corked" -eq 0 ] && [ -n "$current_pid" ]; then
+            active_pids+=("$current_pid")
+        fi
+    fi
+
+    # 2. PipeWire native: parse pw-dump if available
+    if command -v pw-dump >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+        local pw_pids
+        pw_pids=$(python3 -c '
+import sys, json, subprocess
+try:
+    data = json.loads(subprocess.check_output(["pw-dump"], stderr=subprocess.DEVNULL))
+    for obj in data:
+        info = obj.get("info", {})
+        props = info.get("props", {})
+        state = info.get("state")
+        mclass = props.get("media.class", "")
+        if state == "running" and ("Audio" in mclass or "Stream/Output" in mclass):
+            pid = props.get("application.process.id")
+            if pid:
+                print(pid)
+except Exception:
+    pass
+' 2>/dev/null || true)
+        for p in $pw_pids; do
+            [ -n "$p" ] && active_pids+=("$p")
+        done
+    fi
+
+    echo "${active_pids[@]}"
+}
+
+# Determine if any process in the tree is actively playing audio
+is_app_playing_audio() {
+    local -a tree=($1)
+    [ "${TANAY_FREEZE_AUDIO}" = "1" ] && return 1
+
+    local active_audio_pids
+    active_audio_pids=$(get_active_audio_pids)
+    for app_pid in "${tree[@]}"; do
+        for audio_pid in $active_audio_pids; do
+            if [ "$app_pid" -eq "$audio_pid" ] 2>/dev/null; then
+                return 0
+            fi
+        done
+        # Fallback check direct ALSA PCM playback
+        if grep -rq "state: RUNNING" /proc/asound/card*/pcm*p/sub*/status 2>/dev/null; then
+            if ls -l "/proc/$app_pid/fd" 2>/dev/null | grep -q "/dev/snd/pcm.*p"; then
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+# Suspend a process and its entire descendant tree (Root first, then children)
+freeze_process_tree() {
+    local root_pid="$1"
+    local pname="$2"
+
+    local -a tree
+    read -r -a tree <<< "$(get_process_tree "$root_pid")"
+
+    local -a frozen_list=()
+    for p in "${tree[@]}"; do
+        if [ -d "/proc/$p" ] && ! is_zombie "$p" && ! is_immune "$p"; then
+            kill -STOP "$p" 2>/dev/null || true
+            frozen_list+=("$p")
+        fi
+    done
+
+    if [ ${#frozen_list[@]} -gt 0 ]; then
+        FROZEN_PIDS["$root_pid"]="${frozen_list[*]}"
+        log_msg "Frozen (SIGSTOP) PID $root_pid ($pname) and descendants [${frozen_list[*]}] - Window Minimized"
+    fi
+}
+
+# Resume a suspended process tree (Children first, then root to avoid IPC deadlocks)
+resume_process_tree() {
+    local root_pid="$1"
+    local reason="${2:-Window Restored}"
+
+    local pids_str="${FROZEN_PIDS[$root_pid]:-$root_pid}"
+    local -a pids_arr=($pids_str)
+
+    # Resume in reverse order: children first, then root
+    local i
+    for (( i=${#pids_arr[@]}-1; i>=0; i-- )); do
+        local p="${pids_arr[$i]}"
+        if [ -d "/proc/$p" ]; then
+            kill -CONT "$p" 2>/dev/null || true
+        fi
+    done
+
+    local pname
+    pname=$(cat "/proc/$root_pid/comm" 2>/dev/null || echo "PID $root_pid")
+    unset "FROZEN_PIDS[$root_pid]"
+    unset "HIDDEN_SINCE[$root_pid]"
+    unset "AUDIO_DEFERRED[$root_pid]"
+    log_msg "Resumed (SIGCONT) PID $root_pid ($pname) and descendants [${pids_str}] - $reason"
+}
+
+# Signal trap handler: resume everything before exiting
+cleanup_all_frozen() {
+    trap - SIGINT SIGTERM SIGHUP EXIT
+    log_msg "Daemon shutting down. Resuming all suspended processes..."
+    for root_pid in "${!FROZEN_PIDS[@]}"; do
+        resume_process_tree "$root_pid" "Daemon Shutdown"
+    done
+    exit 0
+}
+trap cleanup_all_frozen SIGINT SIGTERM SIGHUP EXIT
+
+# Single scan iteration function (allows running in --once or daemon mode)
+scan_and_sync_windows() {
     # Verify X server is reachable
     if ! command -v xprop >/dev/null 2>&1 || [ -z "${DISPLAY:-}" ]; then
-        sleep 2
-        continue
+        return 1
     fi
 
     # Retrieve all client windows managed by the window manager
-    CLIENT_WINS=$(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-fA-F]*' || true)
+    local client_wins
+    client_wins=$(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-fA-F]*' || true)
 
-    # Track currently hidden PIDs in this iteration
-    declare -A CURRENT_HIDDEN_PIDS
+    # Multi-window aggregation per PID
+    declare -A pid_total_wins=()
+    declare -A pid_hidden_wins=()
+    declare -A pid_names=()
 
-    for WIN_ID in $CLIENT_WINS; do
-        [ -z "$WIN_ID" ] && continue
+    for win_id in $client_wins; do
+        [ -z "$win_id" ] && continue
 
-        # Check if the window is minimized (_NET_WM_STATE_HIDDEN)
-        WM_STATE=$(xprop -id "$WIN_ID" _NET_WM_STATE 2>/dev/null || true)
-        PID=$(xprop -id "$WIN_ID" _NET_WM_PID 2>/dev/null | awk -F'= ' '{print $2}' | tr -d ' ' || true)
+        local pid
+        pid=$(xprop -id "$win_id" _NET_WM_PID 2>/dev/null | awk -F'= ' '{print $2}' | tr -d ' ' || true)
+        if [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; then
+            local pname
+            pname=$(cat "/proc/$pid/comm" 2>/dev/null || true)
+            if [ -n "$pname" ] && ! is_immune "$pid" "$pname"; then
+                pid_names["$pid"]="$pname"
+                pid_total_wins["$pid"]=$(( ${pid_total_wins[$pid]:-0} + 1 ))
 
-        if [ -n "$PID" ] && [ "$PID" -gt 1 ] 2>/dev/null; then
-            PNAME=$(cat "/proc/$PID/comm" 2>/dev/null || true)
-            if [ -n "$PNAME" ] && ! is_immune "$PNAME"; then
-                if [[ "$WM_STATE" == *"_NET_WM_STATE_HIDDEN"* ]]; then
-                    CURRENT_HIDDEN_PIDS["$PID"]=1
-                    # If not already frozen, freeze it!
-                    if [ -z "${FROZEN_PIDS[$PID]:-}" ]; then
-                        kill -STOP "$PID" 2>/dev/null || true
-                        FROZEN_PIDS["$PID"]=1
-                        echo "==> [tanay-freezer] Frozen (SIGSTOP) PID $PID ($PNAME) - Window Minimized"
+                local wm_state
+                wm_state=$(xprop -id "$win_id" _NET_WM_STATE 2>/dev/null || true)
+                if [[ "$wm_state" == *"_NET_WM_STATE_HIDDEN"* ]]; then
+                    pid_hidden_wins["$pid"]=$(( ${pid_hidden_wins[$pid]:-0} + 1 ))
+                fi
+            fi
+        fi
+    done
+
+    # Determine which PIDs are completely hidden (all windows minimized)
+    declare -A current_hidden_pids=()
+    local now_ms
+    now_ms=$(get_now_ms)
+
+    for pid in "${!pid_total_wins[@]}"; do
+        local total="${pid_total_wins[$pid]}"
+        local hidden="${pid_hidden_wins[$pid]:-0}"
+
+        if [ "$hidden" -eq "$total" ]; then
+            current_hidden_pids["$pid"]=1
+            local pname="${pid_names[$pid]}"
+
+            # Check if PID is already frozen
+            if [ -n "${FROZEN_PIDS[$pid]:-}" ]; then
+                :
+            else
+                # Record when it was first observed hidden
+                if [ -z "${HIDDEN_SINCE[$pid]:-}" ]; then
+                    HIDDEN_SINCE["$pid"]="$now_ms"
+                fi
+
+                # Check if debounce grace period has elapsed
+                local elapsed=$(( now_ms - HIDDEN_SINCE[$pid] ))
+                if [ "$elapsed" -ge "$DEBOUNCE_MS" ]; then
+                    local local_tree
+                    local_tree=$(get_process_tree "$pid")
+                    if is_app_playing_audio "$local_tree"; then
+                        if [ -z "${AUDIO_DEFERRED[$pid]:-}" ]; then
+                            log_msg "Freeze deferred for PID $pid ($pname) - Active audio playback detected"
+                            AUDIO_DEFERRED["$pid"]=1
+                        fi
+                    else
+                        freeze_process_tree "$pid" "$pname"
+                        unset "AUDIO_DEFERRED[$pid]"
                     fi
                 fi
             fi
@@ -62,15 +391,42 @@ while true; do
     done
 
     # Check previously frozen PIDs that are no longer hidden
-    for PID in "${!FROZEN_PIDS[@]}"; do
-        if [ -z "${CURRENT_HIDDEN_PIDS[$PID]:-}" ]; then
-            # Window was un-minimized / restored
-            kill -CONT "$PID" 2>/dev/null || true
-            unset "FROZEN_PIDS[$PID]"
-            PNAME=$(cat "/proc/$PID/comm" 2>/dev/null || echo "PID $PID")
-            echo "==> [tanay-freezer] Resumed (SIGCONT) PID $PID ($PNAME) - Window Restored"
+    for pid in "${!FROZEN_PIDS[@]}"; do
+        if [ -z "${current_hidden_pids[$pid]:-}" ]; then
+            resume_process_tree "$pid" "Window Restored or Closed"
         fi
     done
 
-    sleep 0.5
+    # Clear pending debounce for PIDs that un-minimized before debounce elapsed
+    for pid in "${!HIDDEN_SINCE[@]}"; do
+        if [ -z "${current_hidden_pids[$pid]:-}" ]; then
+            unset "HIDDEN_SINCE[$pid]"
+            unset "AUDIO_DEFERRED[$pid]"
+        fi
+    done
+
+    # Clean up any dead root PIDs from tracking
+    for pid in "${!FROZEN_PIDS[@]}"; do
+        if [ ! -d "/proc/$pid" ] || is_zombie "$pid"; then
+            resume_process_tree "$pid" "Process Terminated or Zombie"
+        fi
+    done
+
+    return 0
+}
+
+# Handle command-line arguments
+if [ "${1:-}" = "--once" ]; then
+    scan_and_sync_windows
+    # Disable EXIT trap on clean single run so it does not auto-resume before exit
+    trap - EXIT
+    exit 0
+fi
+
+log_msg "Window state suspension daemon started (Audio Check: TANAY_FREEZE_AUDIO=$TANAY_FREEZE_AUDIO, Debounce: ${TANAY_FREEZE_DEBOUNCE_SECS}s, Interval: ${TANAY_FREEZE_INTERVAL}s)."
+
+# Main Daemon Loop
+while true; do
+    scan_and_sync_windows || sleep 2
+    sleep "$TANAY_FREEZE_INTERVAL"
 done

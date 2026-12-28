@@ -24,7 +24,8 @@ adwaita-icon-theme
 
 # 3. Settings Manager: Included via xfce4-settings (xfce4-settings-manager)
 
-# System Performance & Audio/Power Helpers
+# System Performance, Terminal & Audio/Power Helpers
+xfce4-terminal
 zram-tools
 alsa-utils
 pulseaudio

@@ -12,7 +12,7 @@ xfce4-power-manager &
 /usr/local/bin/tanay-freezer &
 
 # Autostart Brave Browser as the primary workstation application
-brave-browser --start-maximized --enable-features=HighEfficiencyModeAvailable,VaapiVideoDecoder &
+/usr/local/bin/brave-workstation &
 
 # Launch Tanay-OS pruned XFCE desktop session
 exec startxfce4
