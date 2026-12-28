@@ -6,29 +6,28 @@ xinit
 x11-xserver-utils
 x11-utils
 
-# Pruned XFCE Desktop Stack
+# Pruned XFCE Core Stack (Window Manager, Panel, Settings)
 xfwm4
 xfce4-panel
 xfce4-settings
 xfconf
 xfce4-session
 
-# Lightweight File Manager & Desktop Shell (PCManFM is faster/lighter than Thunar)
+# The Strict 3 Applications:
+# 1. Primary Workstation: Brave Browser (installed via Brave official repo)
+brave-browser
+
+# 2. File Manager: PCManFM (Ultra-light, fast, manages desktop shortcuts)
 pcmanfm
 lxmenu-data
 adwaita-icon-theme
 
-# Lightweight Default Applications
-xfce4-terminal
-mousepad
-lxtask
-viewnior
+# 3. Settings Manager: Included via xfce4-settings (xfce4-settings-manager)
 
-# Audio Support
+# System Performance & Audio/Power Helpers
+zram-tools
 alsa-utils
 pulseaudio
 pavucontrol
-
-# Power & Network Management GUI
 network-manager-gnome
 xfce4-power-manager

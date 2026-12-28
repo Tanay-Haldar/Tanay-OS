@@ -1,0 +1,76 @@
+#!/bin/bash
+# ==============================================================================
+# Tanay-OS: tanay-freezer
+# Dynamic Process Suspension Daemon (SIGSTOP on Minimize / SIGCONT on Restore)
+# Enforces "Zero-Waste" execution: Minimized applications consume 0.0% CPU.
+# ==============================================================================
+
+set -u
+
+# Whitelist: System and desktop infrastructure that must NEVER be frozen
+IMMUNE_PROCESSES="xfwm4 xfce4-panel xfconfd dbus-daemon pulseaudio pipewire Xorg xinit tanay-freezer systemd sh bash"
+
+# Associative array to track frozen PIDs
+declare -A FROZEN_PIDS
+
+echo "==> [tanay-freezer] Window state suspension daemon started."
+
+is_immune() {
+    local pname="$1"
+    for immune in $IMMUNE_PROCESSES; do
+        if [[ "$pname" == *"$immune"* ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+while true; do
+    # Verify X server is reachable
+    if ! command -v xprop >/dev/null 2>&1 || [ -z "${DISPLAY:-}" ]; then
+        sleep 2
+        continue
+    fi
+
+    # Retrieve all client windows managed by the window manager
+    CLIENT_WINS=$(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-fA-F]*' || true)
+
+    # Track currently hidden PIDs in this iteration
+    declare -A CURRENT_HIDDEN_PIDS
+
+    for WIN_ID in $CLIENT_WINS; do
+        [ -z "$WIN_ID" ] && continue
+
+        # Check if the window is minimized (_NET_WM_STATE_HIDDEN)
+        WM_STATE=$(xprop -id "$WIN_ID" _NET_WM_STATE 2>/dev/null || true)
+        PID=$(xprop -id "$WIN_ID" _NET_WM_PID 2>/dev/null | awk -F'= ' '{print $2}' | tr -d ' ' || true)
+
+        if [ -n "$PID" ] && [ "$PID" -gt 1 ] 2>/dev/null; then
+            PNAME=$(cat "/proc/$PID/comm" 2>/dev/null || true)
+            if [ -n "$PNAME" ] && ! is_immune "$PNAME"; then
+                if [[ "$WM_STATE" == *"_NET_WM_STATE_HIDDEN"* ]]; then
+                    CURRENT_HIDDEN_PIDS["$PID"]=1
+                    # If not already frozen, freeze it!
+                    if [ -z "${FROZEN_PIDS[$PID]:-}" ]; then
+                        kill -STOP "$PID" 2>/dev/null || true
+                        FROZEN_PIDS["$PID"]=1
+                        echo "==> [tanay-freezer] Frozen (SIGSTOP) PID $PID ($PNAME) - Window Minimized"
+                    fi
+                fi
+            fi
+        fi
+    done
+
+    # Check previously frozen PIDs that are no longer hidden
+    for PID in "${!FROZEN_PIDS[@]}"; do
+        if [ -z "${CURRENT_HIDDEN_PIDS[$PID]:-}" ]; then
+            # Window was un-minimized / restored
+            kill -CONT "$PID" 2>/dev/null || true
+            unset "FROZEN_PIDS[$PID]"
+            PNAME=$(cat "/proc/$PID/comm" 2>/dev/null || echo "PID $PID")
+            echo "==> [tanay-freezer] Resumed (SIGCONT) PID $PID ($PNAME) - Window Restored"
+        fi
+    done
+
+    sleep 0.5
+done

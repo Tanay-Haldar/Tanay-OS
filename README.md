@@ -2,24 +2,36 @@
 
 [![Build Tanay-OS ISO](https://github.com/Tanay-Haldar/Tanay-OS/actions/workflows/build-iso.yml/badge.svg)](https://github.com/Tanay-Haldar/Tanay-OS/actions/workflows/build-iso.yml)
 
-**Tanay-OS** is an ultra-lightweight, high-performance Live USB (pen drive) operating system. Inspired by the speed and flash-wear architecture of **Puppy Linux**, Tanay-OS is built from the ground up using a clean **Debian 12 (Bookworm) `debootstrap` base** and a **pruned XFCE desktop environment**.
+**Tanay-OS** is an ultra-focused, single-purpose Live USB operating system engineered to turn any computer into a high-speed, dedicated web workstation. 
+
+Built using a clean **Debian 12 (Bookworm) `debootstrap` minbase** and a **pruned XFCE graphical environment**, Tanay-OS channels virtually all system CPU, GPU, and RAM into **Brave Browser**, eliminating background service overhead and freezing inactive applications.
+
+---
+
+## 📖 Implementation Plan (Two-Part Architecture)
+
+The full technical implementation blueprint is split into two comprehensive documents:
+- **[Part 1: Strategic Goal & Execution Roadmap](docs/part1_goal_and_execution.md)**: Defines the single-application workstation mission, the strict 3-application ecosystem, zero-waste window freezing, and the end-to-end build roadmap.
+- **[Part 2: Structural Architecture, Technologies & Engineering Challenges](docs/part2_architecture_technologies_and_challenges.md)**: Details the low-level system structure, process freezing mechanics (`SIGSTOP`/`SIGCONT`), core technologies used, and solutions to technical hurdles (X11 event blocking, flash drive wear, RAM optimization).
 
 ---
 
 ## ⚡ Core Features
 
-- **🏎️ Runs 100% in RAM (`toram`)**: On boot, the compressed system squashfs is loaded entirely into system memory (`tmpfs`). Once booted, disk read/write access drops to virtually zero and apps open instantaneously.
-- **💾 Puppy-Style Flash Persistence (`save2flash`)**: Unlike standard live distros that wear down flash drives with continuous writes, Tanay-OS writes changes to RAM and syncs them back to the USB drive only when requested or upon shutdown.
-- **🪶 Ultra-Low Footprint**:
-  - Target ISO size: **~350 MB – 500 MB**
-  - Idle RAM usage: **~200 MB – 250 MB**
-- **🖥️ Pruned XFCE Desktop**: Fast, familiar, and modern interface powered by `xfwm4`, `xfce4-panel`, and `pcmanfm` without heavy background daemons.
+- **🦁 Single-Application Powerhouse (Brave Browser)**: Virtually 100% of host resources are dedicated to Brave Browser, configured with hardware acceleration (`vaapi`) and memory-saver capabilities.
+- **❄️ Zero-Waste Window Freezing (`tanay-freezer`)**: Any window that is minimized (like Settings or File Manager) is immediately suspended using POSIX `SIGSTOP`, dropping its CPU and GPU cycles to **0.0%**. Restoring the window sends `SIGCONT` to resume instantaneously.
+- **🎯 Strict 3-Application Ecosystem**: Nothing extra is installed:
+  1. **Brave Browser**: The primary workstation application.
+  2. **File Manager (`pcmanfm`)**: Ultra-light local and removable drive browser.
+  3. **System Settings (`xfce4-settings-manager`)**: Display, sound, and network management.
+- **🏎️ Runs 100% from RAM (`toram`)**: Based on Puppy Linux's memory model, the compressed OS SquashFS is loaded entirely into RAM on boot. Disk access drops to zero; web pages and tabs open at RAM speeds.
+- **💾 Flash-Wear Persistence (`save2flash`)**: Continuous disk writes to USB flash memory are prevented. Changes live in RAM overlay and are only written to the pen drive upon request or at shutdown.
 - **🔌 Universal Dual Boot**: Boots out-of-the-box on modern **64-bit UEFI** and legacy **BIOS** machines via a hybrid GRUB2 image.
-- **🤖 Automated Cloud Builds**: GitHub Actions builds the bootable ISO in the cloud on every push.
+- **🤖 Cloud CI/CD Pipeline**: GitHub Actions automatically builds and releases the bootable `.iso` on every push.
 
 ---
 
-## 🏗️ Architecture
+## 🏗️ Architecture Overview
 
 ```
 +--------------------------------------------------------------------------+
@@ -33,11 +45,20 @@
 |                             SYSTEM RAM (tmpfs)                           |
 |  +-----------------------------+      +-------------------------------+  |
 |  | Lower Layer (Read-Only SFS) |      | Upper Layer (Read-Write RAM)  |  |
-|  |  tanay-rootfs.sfs (zstd)    |      |  All changes, browser caches  |  |
+|  |  tanay-rootfs.sfs (zstd)    |      |  Active browser state & cache |  |
 |  +-----------------------------+      +-------------------------------+  |
 |                                 │     ▲                                  |
 |                                 ▼     │ (save2flash flushes back to USB) |
 |                     [Unified Root Filesystem: /]                         |
++--------------------------------------------------------------------------+
+                                     │
+                                     ▼
++--------------------------------------------------------------------------+
+|                     APPLICATION & EXECUTION LAYER                        |
+|                                                                          |
+|  Active Foreground:  [🦁 Brave Browser]       ---> 100% CPU Available    |
+|  Minimized Window:   [📁 File Manager]        ---> 0.0% CPU (SIGSTOP)    |
+|  Minimized Window:   [⚙️ System Settings]     ---> 0.0% CPU (SIGSTOP)    |
 +--------------------------------------------------------------------------+
 ```
 
@@ -50,26 +71,30 @@
 ├── .github/workflows/
 │   └── build-iso.yml          # GitHub Actions automated ISO build workflow
 ├── config/
-│   ├── packages.base          # Kernel, live-boot, wireless, system utilities
-│   ├── packages.xfce          # Pruned XFCE, pcmanfm, lightweight media tools
+│   ├── packages.base          # Minimal kernel, live-boot, wireless, system utilities
+│   ├── packages.xfce          # Pruned XFCE core, Brave Browser, PCManFM, ZRAM
 │   └── grub.cfg               # UEFI & BIOS hybrid bootloader configuration
-├── overlay/                   # Custom files overlaid into the rootfs
+├── docs/
+│   ├── part1_goal_and_execution.md
+│   └── part2_architecture_technologies_and_challenges.md
+├── overlay/                   # Custom rootfs overlays
 │   ├── etc/
 │   │   ├── issue              # Terminal banner
-│   │   ├── skel/              # Default user configs (.profile, .xinitrc, desktop)
+│   │   ├── skel/              # User autostart, Brave launcher, desktop configs
 │   │   ├── sudoers.d/tanay    # Passwordless sudo for user 'tanay'
 │   │   └── systemd/system/    # Automatic login on tty1
 │   └── usr/local/bin/
-│       ├── save2flash         # USB persistence synchronization script
+│       ├── save2flash         # Flash persistence synchronizer
+│       ├── tanay-freezer      # Process suspension daemon (SIGSTOP on minimize)
 │       └── tanay-welcome      # Welcome dialog & system summary
 ├── scripts/
-│   ├── 00_install_deps.sh     # Installs debootstrap, squashfs-tools, xorriso
-│   ├── 01_bootstrap.sh        # Bootstraps Debian 12 minimal base
-│   ├── 02_configure_rootfs.sh # Configures user, network, kernel, APT
-│   ├── 03_install_desktop.sh  # Installs pruned XFCE and applies overlay
-│   ├── 04_build_sfs.sh        # High-ratio Zstandard squashfs compression
-│   └── 05_build_iso.sh        # Generates hybrid UEFI + BIOS bootable ISO
-├── build.sh                   # Master orchestrator script
+│   ├── 00_install_deps.sh     # Host build dependencies
+│   ├── 01_bootstrap.sh        # Debian 12 minimal base debootstrap
+│   ├── 02_configure_rootfs.sh # Base rootfs configuration
+│   ├── 03_install_desktop.sh  # Brave installation, pruned XFCE, overlay injection
+│   ├── 04_build_sfs.sh        # Zstandard SquashFS compression
+│   └── 05_build_iso.sh        # Hybrid UEFI + BIOS ISO generation
+├── build.sh                   # Master build orchestrator
 └── README.md
 ```
 
@@ -79,61 +104,46 @@
 
 ### Method 1: Local Linux Build (Ubuntu / Debian)
 
-Clone the repository and run the master build script with sudo:
-
 ```bash
 git clone https://github.com/Tanay-Haldar/Tanay-OS.git
 cd Tanay-OS
 sudo ./build.sh
 ```
 
-Upon completion, you will find `tanay-os-amd64.iso` in the project root.
+Upon completion, `tanay-os-amd64.iso` will be generated in the root directory.
 
 ### Method 2: GitHub Actions (Cloud Build)
 
-1. Fork or push to this repository on GitHub.
-2. Navigate to the **Actions** tab in GitHub.
-3. Select the **Build Tanay-OS ISO** workflow and click **Run workflow**.
+1. Push or fork this repository on GitHub.
+2. Go to the **Actions** tab in GitHub.
+3. Select **Build Tanay-OS ISO** and click **Run workflow**.
 4. Download the freshly built ISO artifact directly from the workflow run!
 
 ---
 
-## 💾 Creating a Bootable Pen Drive
+## 💾 Flashing to USB
 
-### Using `dd` (Linux / macOS):
 ```bash
 sudo dd if=tanay-os-amd64.iso of=/dev/sdX bs=4M status=progress conv=fsync
 ```
-*(Replace `/dev/sdX` with your USB drive identifier, e.g., `/dev/sdb`).*
-
-### Using GUI Tools:
-- **Rufus (Windows)**: Select `tanay-os-amd64.iso` and choose **DD mode** if prompted.
-- **BalenaEtcher (Windows/macOS/Linux)**: Flash directly to your USB drive.
-- **Ventoy**: Simply copy `tanay-os-amd64.iso` into your Ventoy USB drive!
+*(Replace `/dev/sdX` with your USB drive identifier).* Or use GUI tools such as **Ventoy**, **BalenaEtcher**, or **Rufus**.
 
 ---
 
-## 🔄 Setting Up Persistence
+## 🔄 Persistence Setup
 
-To keep your files, software installations, and customizations between reboots:
+To preserve bookmarks, history, and system settings across reboots without burning out flash memory:
 
-1. Create a second partition on the USB drive formatted with **ext4**.
+1. Create a second partition on the USB drive formatted as **ext4**.
 2. Label the partition `persistence`:
    ```bash
    sudo e2label /dev/sdX2 persistence
    ```
-3. Create a `persistence.conf` file on that partition:
+3. Place `persistence.conf` inside:
    ```bash
    sudo mount /dev/sdX2 /mnt
    echo "/ union" | sudo tee /mnt/persistence.conf
    sudo umount /mnt
    ```
-4. Boot into **Tanay-OS (Run from RAM + Persistence)** from the GRUB menu.
-5. Whenever you want to commit your changes to the flash drive, click **Save Session to USB** on the desktop or run `sudo save2flash` in a terminal!
-
----
-
-## 👤 Default Credentials
-
-- **Live User**: `tanay`
-- **Password**: `live` (or passwordless `sudo`)
+4. Boot into **Tanay-OS (Run from RAM + Persistence)**.
+5. Whenever you wish to flush your RAM changes back to the USB drive, double-click **Save Session to USB** on the desktop or run `sudo save2flash` in a terminal!

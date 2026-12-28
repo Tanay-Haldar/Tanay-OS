@@ -8,5 +8,11 @@ fi
 nm-applet &
 xfce4-power-manager &
 
+# Launch Tanay-OS process suspension daemon (freezes minimized apps)
+/usr/local/bin/tanay-freezer &
+
+# Autostart Brave Browser as the primary workstation application
+brave-browser --start-maximized --enable-features=HighEfficiencyModeAvailable,VaapiVideoDecoder &
+
 # Launch Tanay-OS pruned XFCE desktop session
 exec startxfce4
